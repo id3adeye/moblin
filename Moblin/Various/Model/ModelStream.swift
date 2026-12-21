@@ -283,6 +283,13 @@ extension Model {
                                  resolution: stream.previewStream.resolution,
                                  bitrate: stream.previewStream.bitrate)
         setIsPreviewStreaming(value: true)
+        if !isPreviewStreamAudioMixerSampleRateSupported(debug: database.debug,
+                                                         audio: database.audio,
+                                                         codec: stream.audioCodec)
+        {
+            makeErrorToast(title: String(localized: "Preview stream audio does not support 44.1 kHz"),
+                           subTitle: String(localized: "Select 48 kHz mixer output in Audio settings."))
+        }
     }
 
     func stopPreviewStream() {
@@ -370,13 +377,7 @@ extension Model {
         setGraphicsImplementation()
         setAudioStreamBitrate(stream: stream)
         setAudioStreamFormat(format: stream.audioCodec.toEncoder())
-        setAudioChannelsMap(channelsMap: [
-            0: database.audio.outputToInputChannelsMap.channel1,
-            1: database.audio.outputToInputChannelsMap.channel2,
-        ])
-        updateAudioGain()
-        updateMicDelay()
-        updateMacScreenCaptureMics()
+        reloadAudio()
         startRecorderIfNeeded()
         reloadConnections()
         resetChat()
@@ -385,6 +386,18 @@ extension Model {
         updateStatusStreamText()
         updateKickChannelInfoIfNeeded()
         updatePictureInPicture()
+    }
+
+    func reloadAudio() {
+        guard !database.debug.audioMixer else {
+            startAudioMixer()
+            return
+        }
+        stopAudioMixer()
+        setAudioChannelsMap(channelsMap: makeAudioInputChannelsMap())
+        updateAudioGain()
+        updateMicDelay()
+        updateMacScreenCaptureMics()
     }
 
     func reloadStreamIfEnabled(stream: SettingsStream) {
@@ -868,7 +881,12 @@ extension Model {
     }
 
     func updateAudioGain() {
-        let gainDb = database.audio.gainDb + (getMicById(id: mic.current.id)?.gainDb ?? 0)
+        var gainDb = database.audio.gainDb
+        if database.debug.audioMixer {
+            updateAudioMixer()
+        } else {
+            gainDb += getMicById(id: mic.current.id)?.gainDb ?? 0
+        }
         media.setAudioGain(gain: pow(10, gainDb / 20.0))
     }
 
@@ -1005,6 +1023,12 @@ extension Model: MediaDelegate {
     nonisolated func mediaOnAudioBuffer(_ sampleBuffer: CMSampleBuffer) {
         DispatchQueue.main.async {
             self.speechToText?.append(sampleBuffer: sampleBuffer)
+        }
+    }
+
+    nonisolated func mediaOnAudioMixerStatus(status: AudioMixerStatus) {
+        DispatchQueue.main.async {
+            self.handleAudioMixerStatus(status: status)
         }
     }
 

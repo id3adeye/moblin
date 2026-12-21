@@ -11,6 +11,54 @@ enum ReactionEffectReaction: CaseIterable {
     case clown
     case poop
     case dragon
+    case megaCook
+    case swarmIt
+}
+
+final class ReactionEffectSpriteImage: @unchecked Sendable {
+    private let source: CGImage
+    private var ciImage: CIImage?
+    private var metalPetalImage: MTIImage?
+
+    var width: Double {
+        Double(source.width)
+    }
+
+    var height: Double {
+        Double(source.height)
+    }
+
+    init(image: CGImage) {
+        source = image
+    }
+
+    func getCiImage() -> CIImage {
+        if let ciImage {
+            return ciImage
+        }
+        ciImage = CIImage(cgImage: source)
+        return ciImage!
+    }
+
+    func getMetalPetalImage() -> MTIImage {
+        if let metalPetalImage {
+            return metalPetalImage
+        }
+        metalPetalImage = MTIImage(cgImage: source, options: [.SRGB: false], isOpaque: false)
+        return metalPetalImage!
+    }
+}
+
+struct ReactionEffectSprite {
+    let image: ReactionEffectSpriteImage
+    let rect: CGRect
+}
+
+protocol ReactionEffectAnimation: AnyObject {
+    func isDone() -> Bool
+    func update(_ presentationTimeStamp: Double,
+                _ detections: [VNFaceObservation],
+                _ imageSize: CGSize) -> [ReactionEffectSprite]
 }
 
 private struct ReactionEffectLayerDefinition {
@@ -63,6 +111,13 @@ private func makeCenteredLayerDefinition(imageName: String,
                                         width: size,
                                         height: size)
     return ReactionEffectLayerDefinition(imageName: imageName, loopCount: 1, facePosition: facePosition)
+}
+
+private func makeMegaCookHatLayerDefinition() -> ReactionEffectLayerDefinition {
+    makeCenteredLayerDefinition(imageName: "Mega cook hat",
+                                landmark: alertsEffectBackgroundFaceRectangle,
+                                centerY: -1.1,
+                                height: 2.16)
 }
 
 private func makeLayerDefinitions(reaction: ReactionEffectReaction) -> [ReactionEffectLayerDefinition] {
@@ -142,6 +197,21 @@ private func makeLayerDefinitions(reaction: ReactionEffectReaction) -> [Reaction
                                         centerY: -0.64,
                                         height: 0.94),
         ]
+    case .megaCook:
+        return [makeMegaCookHatLayerDefinition()]
+    case .swarmIt:
+        return []
+    }
+}
+
+private func calcAnimationDuration(reaction: ReactionEffectReaction) -> Double? {
+    switch reaction {
+    case .dragon:
+        reactionEffectDragonDuration
+    case .swarmIt:
+        reactionEffectSwarmItDuration
+    default:
+        nil
     }
 }
 
@@ -291,8 +361,16 @@ final class ReactionEffect: VideoEffect, @unchecked Sendable {
     private var current: ReactionEffectReaction?
     private var playingLayers: [ReactionEffectLayer] = []
     private var playingLipstickColorOffset: Int?
-    private var playingDragon: ReactionEffectDragon?
+    private var droneImages = ReactionEffectSwarmItDroneImages(facingRight: [], facingLeft: [])
+    private var swarmItDroneNames: [String] = []
+    private var playingAnimation: ReactionEffectReaction?
+    private var playingAnimationDuration = 0.0
+    private var playingSwarmItDroneImages = ReactionEffectSwarmItDroneImages(facingRight: [], facingLeft: [])
+    private var playingSwarmItLabels: [ReactionEffectSpriteImage] = []
+    private var animationBasePresentationTimeStamp: Double?
+    private var animations: [VideoEffectVideoSource: ReactionEffectAnimation] = [:]
     private var basePresentationTimeStamp: Double?
+    private var images: [ReactionEffectImage] = []
 
     override init() {
         super.init()
@@ -308,8 +386,10 @@ final class ReactionEffect: VideoEffect, @unchecked Sendable {
                     reactionsLayers[reaction] = definitions.compactMap(loadLayer)
                 }
             }
+            let droneImages = makeReactionEffectSwarmItDroneImages()
             DispatchQueue.main.async {
                 self.reactionsLayers = reactionsLayers
+                self.droneImages = droneImages
             }
         }
     }
@@ -324,23 +404,45 @@ final class ReactionEffect: VideoEffect, @unchecked Sendable {
     }
 
     @MainActor
+    func playSwarmIt(droneNames: [String]) {
+        if current != .swarmIt, !queue.contains(.swarmIt) {
+            swarmItDroneNames = droneNames
+        }
+        play(reaction: .swarmIt)
+    }
+
+    @MainActor
     private func tryPlayNext() {
         guard current == nil, let reaction = queue.popFirst() else {
             return
         }
         current = reaction
         let layers = reactionsLayers[reaction] ?? []
-        let isDragon = reaction == .dragon
-        guard !layers.isEmpty || isDragon else {
+        let animationDuration = calcAnimationDuration(reaction: reaction)
+        guard !layers.isEmpty || animationDuration != nil else {
             completeCurrent()
             return
         }
         let lipstickColorOffset = reaction == .clown ? lipstickColors.indices.randomElement() : nil
+        let droneImages = droneImages
+        let swarmItLabels: [ReactionEffectSpriteImage]
+        if reaction == .swarmIt {
+            swarmItLabels = swarmItDroneNames.compactMap(makeReactionEffectSwarmItLabelImage)
+            swarmItDroneNames = []
+        } else {
+            swarmItLabels = []
+        }
         processorPipelineQueue.async {
             self.playingLayers = layers
             self.playingLipstickColorOffset = lipstickColorOffset
-            self.playingDragon = isDragon ? ReactionEffectDragon() : nil
+            self.playingAnimation = animationDuration != nil ? reaction : nil
+            self.playingAnimationDuration = animationDuration ?? 0
+            self.playingSwarmItDroneImages = droneImages
+            self.playingSwarmItLabels = swarmItLabels
+            self.animationBasePresentationTimeStamp = nil
+            self.animations.removeAll()
             self.basePresentationTimeStamp = nil
+            self.images = []
         }
     }
 
@@ -351,22 +453,45 @@ final class ReactionEffect: VideoEffect, @unchecked Sendable {
     }
 
     override func needsFaceDetections(_: Double) -> VideoEffectDetectionsMode {
-        if playingLayers.isEmpty, playingDragon == nil {
-            .off
+        if isPlaying() {
+            videoSourcesDetectionsMode()
         } else {
-            .now(nil)
+            .off
         }
     }
 
     override func isEnabled() -> Bool {
-        !playingLayers.isEmpty || playingDragon != nil
+        isPlaying()
+    }
+
+    private func isPlaying() -> Bool {
+        !playingLayers.isEmpty || playingAnimation != nil
     }
 
     override func execute(_ image: CIImage, _ info: VideoEffectInfo) -> CIImage {
-        let images = getNextImages(info.presentationTimeStamp.seconds)
-        let dragon = getNextDragonImage(info, image.extent.size)
+        update(info.presentationTimeStamp.seconds)
+        return super.execute(image, info)
+    }
+
+    override func executeMetalPetal(_ image: MTIImage, _ info: VideoEffectInfo) -> MTIImage {
+        update(info.presentationTimeStamp.seconds)
+        return super.executeMetalPetal(image, info)
+    }
+
+    override func executeVideoSource(_ image: CIImage,
+                                     _ videoSource: VideoEffectVideoSource,
+                                     _ info: VideoEffectInfo) -> CIImage
+    {
+        let presentationTimeStamp = info.presentationTimeStamp.seconds
+        let detections = sortFacesLeftToRight(info.faceDetections(videoSource.id) ?? [])
+        let sprites = getNextAnimationSprites(
+            videoSource,
+            presentationTimeStamp,
+            detections,
+            image.extent.size
+        )
         var outputImage = image
-        for (index, detection) in sortFacesLeftToRight(info.sceneFaceDetections() ?? []).enumerated() {
+        for (index, detection) in detections.enumerated() {
             if let playingLipstickColorOffset,
                let lipstick = makeLipstickImage(
                    detection,
@@ -393,22 +518,28 @@ final class ReactionEffect: VideoEffect, @unchecked Sendable {
                                                              outputImage)
             }
         }
-        if let dragon {
-            outputImage = CIImage(cgImage: dragon.image)
-                .scaled(x: dragon.rect.width / Double(dragon.image.width),
-                        y: dragon.rect.height / Double(dragon.image.height))
-                .translated(x: dragon.rect.minX, y: dragon.rect.minY)
+        for sprite in sprites {
+            outputImage = sprite.image.getCiImage()
+                .scaled(
+                    x: sprite.rect.width / sprite.image.width,
+                    y: sprite.rect.height / sprite.image.height
+                )
+                .translated(x: sprite.rect.minX, y: sprite.rect.minY)
                 .composited(over: outputImage)
         }
         return outputImage.cropped(to: image.extent)
     }
 
-    override func executeMetalPetal(_ image: MTIImage, _ info: VideoEffectInfo) -> MTIImage {
-        let images = getNextImages(info.presentationTimeStamp.seconds)
+    override func executeVideoSourceMetalPetal(_ image: MTIImage,
+                                               _ videoSource: VideoEffectVideoSource,
+                                               _ info: VideoEffectInfo) -> MTIImage
+    {
+        let presentationTimeStamp = info.presentationTimeStamp.seconds
         let imageSize = image.extent.size
-        let dragon = getNextDragonImage(info, imageSize)
+        let detections = sortFacesLeftToRight(info.faceDetections(videoSource.id) ?? [])
+        let sprites = getNextAnimationSprites(videoSource, presentationTimeStamp, detections, imageSize)
         var layers: [MTILayer] = []
-        for (index, detection) in sortFacesLeftToRight(info.sceneFaceDetections() ?? []).enumerated() {
+        for (index, detection) in detections.enumerated() {
             if let playingLipstickColorOffset,
                let lipstick = makeLipstickImage(
                    detection,
@@ -436,11 +567,11 @@ final class ReactionEffect: VideoEffect, @unchecked Sendable {
                                                         placement))
             }
         }
-        if let dragon {
+        for sprite in sprites {
             layers.append(MTILayer(
-                content: MTIImage(cgImage: dragon.image, options: [.SRGB: false], isOpaque: false),
-                position: CGPoint(x: dragon.rect.midX, y: imageSize.height - dragon.rect.midY),
-                size: dragon.rect.size,
+                content: sprite.image.getMetalPetalImage(),
+                position: CGPoint(x: sprite.rect.midX, y: imageSize.height - sprite.rect.midY),
+                size: sprite.rect.size,
                 rotation: 0
             ))
         }
@@ -453,20 +584,53 @@ final class ReactionEffect: VideoEffect, @unchecked Sendable {
         return filter.outputImage ?? image
     }
 
-    private func getNextDragonImage(_ info: VideoEffectInfo,
-                                    _ imageSize: CGSize) -> (image: CGImage, rect: CGRect)?
+    private func update(_ presentationTimeStamp: Double) {
+        images = getNextImages(presentationTimeStamp)
+        updateAnimation(presentationTimeStamp)
+    }
+
+    private func updateAnimation(_ presentationTimeStamp: Double) {
+        guard playingAnimation != nil else {
+            return
+        }
+        if animationBasePresentationTimeStamp == nil {
+            animationBasePresentationTimeStamp = presentationTimeStamp
+        }
+        guard presentationTimeStamp - animationBasePresentationTimeStamp! >= playingAnimationDuration + 2
+        else {
+            return
+        }
+        playingAnimation = nil
+        animations.removeAll()
+        completeCurrentIfDone()
+    }
+
+    private func makeAnimation(_ reaction: ReactionEffectReaction) -> ReactionEffectAnimation? {
+        switch reaction {
+        case .dragon:
+            ReactionEffectDragon()
+        case .swarmIt:
+            ReactionEffectSwarmIt(droneImages: playingSwarmItDroneImages, labels: playingSwarmItLabels)
+        default:
+            nil
+        }
+    }
+
+    private func getNextAnimationSprites(_ videoSource: VideoEffectVideoSource,
+                                         _ presentationTimeStamp: Double,
+                                         _ detections: [VNFaceObservation],
+                                         _ imageSize: CGSize) -> [ReactionEffectSprite]
     {
-        guard let playingDragon else {
-            return nil
+        guard let playingAnimation,
+              let animation = animations[videoSource] ?? makeAnimation(playingAnimation)
+        else {
+            return []
         }
-        let image = playingDragon.update(info.presentationTimeStamp.seconds,
-                                         info.sceneFaceDetections() ?? [],
-                                         imageSize)
-        if playingDragon.isDone() {
-            self.playingDragon = nil
-            completeCurrentIfDone()
+        animations[videoSource] = animation
+        guard !animation.isDone() else {
+            return []
         }
-        return image
+        return animation.update(presentationTimeStamp, detections, imageSize)
     }
 
     private func getNextImages(_ presentationTimeStamp: Double) -> [ReactionEffectImage] {
@@ -495,7 +659,7 @@ final class ReactionEffect: VideoEffect, @unchecked Sendable {
     }
 
     private func completeCurrentIfDone() {
-        guard playingLayers.isEmpty, playingDragon == nil else {
+        guard playingLayers.isEmpty, playingAnimation == nil else {
             return
         }
         DispatchQueue.main.async {

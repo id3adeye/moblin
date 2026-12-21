@@ -951,52 +951,6 @@ class SettingsWidgetText: Codable, ObservableObject {
     }
 }
 
-class SettingsWidgetCrop: Codable {
-    var sourceWidgetId: UUID = .init()
-    var x: Int = 0
-    var y: Int = 0
-    var width: Int = 200
-    var height: Int = 200
-
-    enum CodingKeys: CodingKey {
-        case sourceWidgetId
-        case x
-        case y
-        case width
-        case height
-    }
-
-    init() {}
-
-    func encode(to encoder: any Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(.sourceWidgetId, sourceWidgetId)
-        try container.encode(.x, x)
-        try container.encode(.y, y)
-        try container.encode(.width, width)
-        try container.encode(.height, height)
-    }
-
-    required init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        sourceWidgetId = container.decode(.sourceWidgetId, UUID.self, .init())
-        x = container.decode(.x, Int.self, 0)
-        y = container.decode(.y, Int.self, 0)
-        width = container.decode(.width, Int.self, 200)
-        height = container.decode(.height, Int.self, 200)
-    }
-
-    func clone() -> SettingsWidgetCrop {
-        let new = SettingsWidgetCrop()
-        new.sourceWidgetId = sourceWidgetId
-        new.x = x
-        new.y = y
-        new.width = width
-        new.height = height
-        return new
-    }
-}
-
 enum SettingsWidgetBrowserMode: String, Codable, CaseIterable {
     case periodicAudioAndVideo
     case audioAndVideoOnly
@@ -1014,10 +968,28 @@ enum SettingsWidgetBrowserMode: String, Codable, CaseIterable {
     }
 }
 
+enum SettingsWidgetBrowserSource: String, Codable, CaseIterable {
+    case url = "URL"
+    case files = "Files"
+
+    func toString() -> String {
+        switch self {
+        case .url:
+            String(localized: "URL")
+        case .files:
+            String(localized: "Files")
+        }
+    }
+}
+
 class SettingsWidgetBrowser: Codable, ObservableObject {
+    var id: UUID = .init()
+    @Published var source: SettingsWidgetBrowserSource = .url
     @Published var url: String = ""
+    @Published var fileName: String = ""
     @Published var width: Int = 500
     @Published var height: Int = 500
+    @Published var matchSceneSize: Bool = false
     @Published var mode: SettingsWidgetBrowserMode = .periodicAudioAndVideo
     @Published var baseFps: Float = 5.0
     @Published var styleSheet: String = ""
@@ -1028,9 +1000,13 @@ class SettingsWidgetBrowser: Codable, ObservableObject {
     init() {}
 
     enum CodingKeys: CodingKey {
+        case id
+        case source
         case url
+        case fileName
         case width
         case height
+        case matchSceneSize
         case audioOnly
         case mode
         case fps
@@ -1042,9 +1018,13 @@ class SettingsWidgetBrowser: Codable, ObservableObject {
 
     func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(.id, id)
+        try container.encode(.source, source)
         try container.encode(.url, url)
+        try container.encode(.fileName, fileName)
         try container.encode(.width, width)
         try container.encode(.height, height)
+        try container.encode(.matchSceneSize, matchSceneSize)
         try container.encode(.mode, mode)
         try container.encode(.fps, baseFps)
         try container.encode(.styleSheet, styleSheet)
@@ -1055,9 +1035,13 @@ class SettingsWidgetBrowser: Codable, ObservableObject {
 
     required init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = container.decode(.id, UUID.self, .init())
+        source = container.decode(.source, SettingsWidgetBrowserSource.self, .url)
         url = container.decode(.url, String.self, "")
+        fileName = container.decode(.fileName, String.self, "")
         width = container.decode(.width, Int.self, 500)
         height = container.decode(.height, Int.self, 500)
+        matchSceneSize = container.decode(.matchSceneSize, Bool.self, false)
         if let decodedMode = try? container.decode(SettingsWidgetBrowserMode.self, forKey: .mode) {
             mode = decodedMode
         } else {
@@ -1072,10 +1056,18 @@ class SettingsWidgetBrowser: Codable, ObservableObject {
     }
 
     func getRequest() -> URLRequest? {
-        guard let url = URL(string: url) else {
-            return nil
+        switch source {
+        case .url:
+            guard let url = URL(string: url) else {
+                return nil
+            }
+            return URLRequest(url: url)
+        case .files:
+            guard !fileName.isEmpty else {
+                return nil
+            }
+            return URLRequest(url: makeBrowserFilesUrl(id: id))
         }
-        return URLRequest(url: url)
     }
 }
 
@@ -1937,6 +1929,8 @@ class SettingsWidgetChat: Codable, ObservableObject {
     @Published var animatedEmotes: Bool = false
     var heightToBeMigrated: Float = 1
     @Published var maximumNumberOfMessages: Int = 5
+    @Published var maximumAge: Int = 30
+    @Published var maximumAgeEnabled: Bool = false
 
     enum CodingKeys: CodingKey {
         case id
@@ -1957,6 +1951,8 @@ class SettingsWidgetChat: Codable, ObservableObject {
         case animatedEmotes
         case height
         case maximumNumberOfMessages
+        case maximumAge
+        case maximumAgeEnabled
     }
 
     init() {}
@@ -1980,6 +1976,8 @@ class SettingsWidgetChat: Codable, ObservableObject {
         try container.encode(.sharedChatIcons, sharedChatIcons)
         try container.encode(.animatedEmotes, animatedEmotes)
         try container.encode(.maximumNumberOfMessages, maximumNumberOfMessages)
+        try container.encode(.maximumAge, maximumAge)
+        try container.encode(.maximumAgeEnabled, maximumAgeEnabled)
     }
 
     required init(from decoder: any Decoder) throws {
@@ -2006,6 +2004,8 @@ class SettingsWidgetChat: Codable, ObservableObject {
         animatedEmotes = container.decode(.animatedEmotes, Bool.self, false)
         heightToBeMigrated = container.decode(.height, Float.self, 1)
         maximumNumberOfMessages = container.decode(.maximumNumberOfMessages, Int.self, 5)
+        maximumAge = container.decode(.maximumAge, Int.self, 30)
+        maximumAgeEnabled = container.decode(.maximumAgeEnabled, Bool.self, false)
     }
 
     func update(other: SettingsWidgetChat) {
@@ -2028,6 +2028,8 @@ class SettingsWidgetChat: Codable, ObservableObject {
         sharedChatIcons = other.sharedChatIcons
         animatedEmotes = other.animatedEmotes
         maximumNumberOfMessages = other.maximumNumberOfMessages
+        maximumAge = other.maximumAge
+        maximumAgeEnabled = other.maximumAgeEnabled
     }
 }
 
@@ -2547,7 +2549,6 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
     @Published var type: SettingsWidgetType = .text
     var text: SettingsWidgetText = .init()
     var browser: SettingsWidgetBrowser = .init()
-    var crop: SettingsWidgetCrop = .init()
     var map: SettingsWidgetMap = .init()
     var scene: SettingsWidgetScene = .init()
     var qrCode: SettingsWidgetQrCode = .init()
@@ -2580,7 +2581,6 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
         case type
         case text
         case browser
-        case crop
         case map
         case scene
         case qrCode
@@ -2610,8 +2610,6 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
             try container.encode(.text, text)
         case .browser:
             try container.encode(.browser, browser)
-        case .crop:
-            try container.encode(.crop, crop)
         case .map:
             try container.encode(.map, map)
         case .scene:
@@ -2656,7 +2654,6 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
         type = container.decode(.type, SettingsWidgetType.self, .text)
         text = container.decode(.text, SettingsWidgetText.self, .init())
         browser = container.decode(.browser, SettingsWidgetBrowser.self, .init())
-        crop = container.decode(.crop, SettingsWidgetCrop.self, .init())
         map = container.decode(.map, SettingsWidgetMap.self, .init())
         scene = container.decode(.scene, SettingsWidgetScene.self, .init())
         qrCode = container.decode(.qrCode, SettingsWidgetQrCode.self, .init())
@@ -2730,6 +2727,19 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
         type.image()
     }
 
+    func getVideoSource() -> SettingsVideoSource? {
+        switch type {
+        case .videoSource:
+            videoSource.videoSource
+        case .vTuber:
+            vTuber.videoSource
+        case .pngTuber:
+            pngTuber.videoSource
+        default:
+            nil
+        }
+    }
+
     func hasQuickButtonControls() -> Bool {
         switch type {
         case .text:
@@ -2752,7 +2762,6 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
             .image,
             .browser,
             .text,
-            .crop,
             .map,
             .qrCode,
             .alerts,
@@ -2771,10 +2780,12 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
     }
 
     func hasSize() -> Bool {
-        [
-            .image,
+        if isBrowserWithSceneSize() {
+            return false
+        }
+        return [
             .browser,
-            .crop,
+            .image,
             .map,
             .qrCode,
             .videoSource,
@@ -2790,7 +2801,10 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
     }
 
     func hasWidthAndHeight() -> Bool {
-        [.chat, .pomodoroTimer].contains(type)
+        if isBrowserWithSceneSize() {
+            return true
+        }
+        return [.chat, .pomodoroTimer].contains(type)
     }
 
     func hasAlignment() -> Bool {
@@ -2798,7 +2812,6 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
             .image,
             .browser,
             .text,
-            .crop,
             .map,
             .qrCode,
             .alerts,
@@ -2818,6 +2831,10 @@ class SettingsWidget: Codable, Identifiable, Equatable, ObservableObject, Named,
 
     func hasCrop() -> Bool {
         [.image, .browser, .map, .qrCode, .videoSource, .snapshot].contains(type)
+    }
+
+    private func isBrowserWithSceneSize() -> Bool {
+        type == .browser && browser.matchSceneSize
     }
 }
 
@@ -3263,6 +3280,33 @@ struct SettingsVideoSource {
         }
     }
 
+    func getBufferedCameraId() -> UUID? {
+        switch cameraPosition {
+        case .rtmp:
+            rtmpCameraId
+        case .srtla:
+            srtlaCameraId
+        case .srtClient:
+            srtClientCameraId
+        case .rist:
+            ristCameraId
+        case .rtsp:
+            rtspCameraId
+        case .whip:
+            whipCameraId
+        case .whep:
+            whepCameraId
+        case .mobcam:
+            mobcamCameraId
+        case .mediaPlayer:
+            mediaPlayerCameraId
+        case .screenCapture:
+            screenCaptureCameraId
+        default:
+            nil
+        }
+    }
+
     func isNetwork(cameraId: UUID) -> Bool {
         switch cameraPosition {
         case .rtmp:
@@ -3298,6 +3342,7 @@ class SettingsWidgetVideoSource: Codable, ObservableObject {
     @Published var rotation: Double = 0.0
     @Published var trackFaceEnabled: Bool = false
     @Published var trackFaceZoom: Double = 0.75
+    @Published var faceEffectsEnabled: Bool = false
     @Published var mirror: Bool = false
     @Published var borderWidth: Double = 0
     var borderColor: RgbColor = .init(red: 0, green: 0, blue: 0)
@@ -3328,6 +3373,7 @@ class SettingsWidgetVideoSource: Codable, ObservableObject {
         case rotation
         case trackFaceEnabled
         case trackFaceZoom
+        case faceEffectsEnabled
         case mirror
         case borderWidth
         case borderColor
@@ -3349,6 +3395,7 @@ class SettingsWidgetVideoSource: Codable, ObservableObject {
         try container.encode(.rotation, rotation)
         try container.encode(.trackFaceEnabled, trackFaceEnabled)
         try container.encode(.trackFaceZoom, trackFaceZoom)
+        try container.encode(.faceEffectsEnabled, faceEffectsEnabled)
         try container.encode(.mirror, mirror)
         try container.encode(.borderWidth, borderWidth)
         try container.encode(.borderColor, borderColor)
@@ -3366,6 +3413,7 @@ class SettingsWidgetVideoSource: Codable, ObservableObject {
         rotation = container.decode(.rotation, Double.self, 0.0)
         trackFaceEnabled = container.decode(.trackFaceEnabled, Bool.self, false)
         trackFaceZoom = container.decode(.trackFaceZoom, Double.self, 0.75)
+        faceEffectsEnabled = container.decode(.faceEffectsEnabled, Bool.self, false)
         mirror = container.decode(.mirror, Bool.self, false)
         borderWidth = container.decode(.borderWidth, Double.self, 0)
         borderColor = container.decode(.borderColor, RgbColor.self, .init(red: 0, green: 0, blue: 0))
@@ -3376,7 +3424,8 @@ class SettingsWidgetVideoSource: Codable, ObservableObject {
         VideoSourceEffectSettings(rotation: rotation,
                                   trackFaceEnabled: trackFaceEnabled,
                                   trackFaceZoom: 1.5 + (1 - trackFaceZoom) * 4,
-                                  mirror: mirror)
+                                  mirror: mirror,
+                                  faceEffectsEnabled: faceEffectsEnabled)
     }
 
     func toCameraId() -> SettingsCameraId {
@@ -4079,7 +4128,6 @@ enum SettingsWidgetType: String, Codable, CaseIterable {
     case scoreboard = "Scoreboard"
     case wheelOfLuck = "Wheel of luck"
     case bingoCard = "Bingo card"
-    case crop = "Crop"
     case pomodoroTimer = "Pomodoro timer"
 
     func toString() -> String {
@@ -4118,8 +4166,6 @@ enum SettingsWidgetType: String, Codable, CaseIterable {
             String(localized: "Wheel of luck")
         case .bingoCard:
             String(localized: "Bingo card")
-        case .crop:
-            String(localized: "Crop")
         case .pomodoroTimer:
             String(localized: "Pomodoro timer")
         }
@@ -4133,8 +4179,6 @@ enum SettingsWidgetType: String, Codable, CaseIterable {
             "globe"
         case .text:
             "textformat"
-        case .crop:
-            "crop"
         case .map:
             "map"
         case .snapshot:
@@ -4208,8 +4252,6 @@ enum SettingsWidgetType: String, Codable, CaseIterable {
             String(
                 localized: "A scoreboard widget shows a sports scoreboard, controlled with an Apple Watch."
             )
-        case .crop:
-            String(localized: "A crop widget shows parts of a browser widget.")
         case .wheelOfLuck:
             String(localized: "A wheel of luck widget shows a wheel of luck that you can spin.")
         case .bingoCard:
@@ -4218,6 +4260,27 @@ enum SettingsWidgetType: String, Codable, CaseIterable {
             String(localized: "A Pomodoro timer widget shows a focus and break timer.")
         }
     }
+}
+
+enum SettingsSceneMicMode: String, Codable, CaseIterable {
+    case auto = "Auto"
+    case on = "On"
+    case off = "Off"
+
+    func toString() -> String {
+        switch self {
+        case .auto:
+            String(localized: "Auto")
+        case .on:
+            String(localized: "On")
+        case .off:
+            String(localized: "Off")
+        }
+    }
+}
+
+func isDefaultSceneMicMode(micId: String, mode: SettingsSceneMicMode) -> Bool {
+    mode == .auto || (micId == builtInSceneMicId && mode == .on)
 }
 
 class SettingsScene: Codable, Identifiable, Equatable, ObservableObject, Named {
@@ -4231,8 +4294,12 @@ class SettingsScene: Codable, Identifiable, Equatable, ObservableObject, Named {
     @Published var videoStabilizationMode: SettingsVideoStabilizationMode = .off
     @Published var overrideVideoStabilizationMode: Bool = false
     @Published var fillFrame: Bool = false
+    @Published var faceEffectsEnabled: Bool = true
     @Published var overrideMic: Bool = false
     @Published var micId: String = ""
+    @Published var overrideBuiltInMic: Bool = false
+    @Published var builtInMicId: String = ""
+    @Published var micModes: [String: SettingsSceneMicMode] = [:]
     @Published var quickSwitchGroup: Int?
     @Published var mirror: Bool = false
     var backgroundColor: RgbColor = defaultSegmentedPickerSelectedColor
@@ -4271,8 +4338,12 @@ class SettingsScene: Codable, Identifiable, Equatable, ObservableObject, Named {
         case videoStabilizationMode
         case overrideVideoStabilizationMode
         case fillFrame
+        case faceEffectsEnabled
         case overrideMic
         case micId
+        case overrideBuiltInMic
+        case builtInMicId
+        case micModes
         case quickSwitchGroup
         case mirror
         case backgroundColor
@@ -4289,8 +4360,12 @@ class SettingsScene: Codable, Identifiable, Equatable, ObservableObject, Named {
         try container.encode(.videoStabilizationMode, videoStabilizationMode)
         try container.encode(.overrideVideoStabilizationMode, overrideVideoStabilizationMode)
         try container.encode(.fillFrame, fillFrame)
+        try container.encode(.faceEffectsEnabled, faceEffectsEnabled)
         try container.encode(.overrideMic, overrideMic)
         try container.encode(.micId, micId)
+        try container.encode(.overrideBuiltInMic, overrideBuiltInMic)
+        try container.encode(.builtInMicId, builtInMicId)
+        try container.encode(.micModes, micModes)
         try container.encode(.quickSwitchGroup, quickSwitchGroup)
         try container.encode(.mirror, mirror)
         try container.encode(.backgroundColor, backgroundColor)
@@ -4311,8 +4386,12 @@ class SettingsScene: Codable, Identifiable, Equatable, ObservableObject, Named {
         )
         overrideVideoStabilizationMode = container.decode(.overrideVideoStabilizationMode, Bool.self, false)
         fillFrame = container.decode(.fillFrame, Bool.self, false)
+        faceEffectsEnabled = container.decode(.faceEffectsEnabled, Bool.self, true)
         overrideMic = container.decode(.overrideMic, Bool.self, false)
         micId = container.decode(.micId, String.self, "")
+        overrideBuiltInMic = container.decode(.overrideBuiltInMic, Bool.self, false)
+        builtInMicId = container.decode(.builtInMicId, String.self, "")
+        micModes = container.decode(.micModes, [String: SettingsSceneMicMode].self, [:])
         quickSwitchGroup = container.decode(.quickSwitchGroup, Int?.self, nil)
         mirror = container.decode(.mirror, Bool.self, false)
         backgroundColor = container.decode(
@@ -4334,8 +4413,12 @@ class SettingsScene: Codable, Identifiable, Equatable, ObservableObject, Named {
         new.videoStabilizationMode = videoStabilizationMode
         new.overrideVideoStabilizationMode = overrideVideoStabilizationMode
         new.fillFrame = fillFrame
+        new.faceEffectsEnabled = faceEffectsEnabled
         new.overrideMic = overrideMic
         new.micId = micId
+        new.overrideBuiltInMic = overrideBuiltInMic
+        new.builtInMicId = builtInMicId
+        new.micModes = micModes
         new.quickSwitchGroup = quickSwitchGroup
         new.mirror = mirror
         new.backgroundColor = backgroundColor
@@ -4349,6 +4432,15 @@ class SettingsScene: Codable, Identifiable, Equatable, ObservableObject, Named {
 
     func updateCameraId(settingsCameraId: SettingsCameraId) {
         videoSource.updateCameraId(settingsCameraId: settingsCameraId)
+    }
+
+    func getMicMode(mic: SettingsMicsMic) -> SettingsSceneMicMode {
+        micModes[mic.sceneMicId()] ?? .auto
+    }
+
+    func setMicMode(mic: SettingsMicsMic, mode: SettingsSceneMicMode) {
+        let micId = mic.sceneMicId()
+        micModes[micId] = isDefaultSceneMicMode(micId: micId, mode: mode) ? nil : mode
     }
 }
 

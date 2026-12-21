@@ -164,13 +164,7 @@ extension Model {
                 return
             }
             let user = command.user() ?? "Unknown"
-            self.chatTextToSpeech.say(
-                messageId: nil,
-                user: user,
-                userId: nil,
-                message: command.rest(),
-                isRedemption: false
-            )
+            self.chatTextToSpeech.sayPrioritized(user: user, message: command.rest())
         }
     }
 
@@ -675,6 +669,9 @@ extension Model {
         if #available(iOS 17, *), let reaction = reaction.toSystem() {
             triggerAppleReaction(reaction: reaction)
         } else {
+            guard reaction.isApple() || !makeToastIfNoFaceEffectsVideoSource() else {
+                return
+            }
             switch reaction {
             case .glasses:
                 reactionEffect.play(reaction: .glasses)
@@ -690,6 +687,10 @@ extension Model {
                 reactionEffect.play(reaction: .poop)
             case .dragon:
                 reactionEffect.play(reaction: .dragon)
+            case .megaCook:
+                reactionEffect.play(reaction: .megaCook)
+            case .swarmIt:
+                reactionEffect.playSwarmIt(droneNames: chat.recentSenderNames(maximum: 10))
             default:
                 break
             }

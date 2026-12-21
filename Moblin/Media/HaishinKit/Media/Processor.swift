@@ -3,6 +3,7 @@ import SwiftUI
 
 protocol ProcessorDelegate: AnyObject {
     func streamAudioLevel(audioLevel: Float, numberOfAudioChannels: Int, sampleRate: Double)
+    func streamAudioMixerStatus(status: AudioMixerStatus)
     func streamLowFpsImage(lowFpsImage: Data?, frameNumber: UInt64)
     func streamVideoAttachCameraError()
     func streamVideoCaptureSessionError(_ message: String)
@@ -38,6 +39,7 @@ private class Stream {
 
 final class Processor: @unchecked Sendable {
     let audio = AudioUnit()
+    private var audioMixerSettings: AudioMixerSettings?
     let video: VideoUnit
     let recorder = Recorder()
     private var streams: [Stream] = []
@@ -120,6 +122,14 @@ final class Processor: @unchecked Sendable {
 
     func setAudioDelay(delay: Double) {
         audio.setDelay(delay: delay)
+    }
+
+    func setAudioMixer(settings: AudioMixerSettings?) {
+        guard settings != audioMixerSettings else {
+            return
+        }
+        audioMixerSettings = settings
+        audio.setAudioMixer(settings: settings)
     }
 
     func setMacScreenCaptureMics(targets: [MacScreenCaptureTarget]) {

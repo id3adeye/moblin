@@ -42,7 +42,6 @@ class WidgetType(StrEnum):
     BROWSER = "Browser"
     CHAT = "Chat"
     CHAT_EMOTE_COMBO = "Chat emote combo"
-    CROP = "Crop"
     IMAGE = "Image"
     MAP = "Map"
     PNG_TUBER = "PNGTuber"
@@ -70,6 +69,11 @@ class Alignment(StrEnum):
     TOP_CENTER = "TopCenter"
     TOP_LEFT = "TopLeft"
     TOP_RIGHT = "TopRight"
+
+
+class BrowserSource(StrEnum):
+    FILES = "Files"
+    URL = "URL"
 
 
 class BrowserMode(StrEnum):

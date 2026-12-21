@@ -20,6 +20,7 @@ protocol MediaDelegate: AnyObject {
                             queue: DispatchQueue,
                             completion: (@Sendable (Data?, URLResponse?, (any Error)?) -> Void)?)
     func mediaOnAudioBuffer(_ sampleBuffer: CMSampleBuffer)
+    func mediaOnAudioMixerStatus(status: AudioMixerStatus)
     func mediaOnLowFpsImage(_ lowFpsImage: Data?, _ frameNumber: UInt64)
     func mediaOnAttachCameraError()
     func mediaOnCaptureSessionError(_ message: String)
@@ -701,6 +702,10 @@ final class Media: NSObject, @unchecked Sendable {
         processor?.setAudioDelay(delay: delay)
     }
 
+    func setAudioMixer(settings: AudioMixerSettings?) {
+        processor?.setAudioMixer(settings: settings)
+    }
+
     func setMacScreenCaptureMics(targets: [MacScreenCaptureTarget]) {
         processor?.setMacScreenCaptureMics(targets: targets)
     }
@@ -1036,11 +1041,13 @@ final class Media: NSObject, @unchecked Sendable {
         videoBitrate: Int?,
         keyFrameInterval: Int?,
         audioBitrate: Int?,
+        audioSampleRate: Int,
         hdr: Bool
     ) {
         processor?.startRecording(url: url,
                                   replay: replay,
-                                  audioSettings: makeAudioCompressionSettings(audioBitrate: audioBitrate),
+                                  audioSettings: makeAudioCompressionSettings(audioBitrate: audioBitrate,
+                                                                              audioSampleRate: audioSampleRate),
                                   videoSettings: makeVideoCompressionSettings(
                                       videoCodec: videoCodec,
                                       videoBitrate: videoBitrate,
@@ -1089,10 +1096,10 @@ final class Media: NSObject, @unchecked Sendable {
         return settings
     }
 
-    private func makeAudioCompressionSettings(audioBitrate: Int?) -> [String: Any] {
+    private func makeAudioCompressionSettings(audioBitrate: Int?, audioSampleRate: Int) -> [String: Any] {
         var settings = [
             AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 48000,
+            AVSampleRateKey: audioSampleRate,
             AVNumberOfChannelsKey: 0,
         ]
         if let audioBitrate {
@@ -1113,6 +1120,10 @@ extension Media: ProcessorDelegate {
             self.numberOfAudioChannels = numberOfAudioChannels
             self.audioSampleRate = sampleRate
         }
+    }
+
+    func streamAudioMixerStatus(status: AudioMixerStatus) {
+        delegate.mediaOnAudioMixerStatus(status: status)
     }
 
     func streamLowFpsImage(lowFpsImage: Data?, frameNumber: UInt64) {

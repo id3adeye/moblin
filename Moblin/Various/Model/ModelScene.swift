@@ -249,7 +249,7 @@ extension Model {
             videoSize: media.getCanvasSize(),
             size: drawOnStreamSize,
             lines: drawOnStream.lines,
-            mirror: streamOverlay.isFrontCameraSelected && !database.mirrorFrontCameraOnStream
+            mirror: isFrontCameraMirroredOnScreenOnly()
         )
         lutEffects.removeAll()
         for lut in database.color.allLuts() {
@@ -332,6 +332,7 @@ extension Model {
     func sceneUpdated(attachCamera: Bool = false, updateRemoteScene: Bool = true) {
         guard let scene = getSelectedScene() else {
             sceneUpdatedOff()
+            updateAudioMixer()
             startTextVariableManagers()
             updateWidgetOutlines()
             return
@@ -341,6 +342,7 @@ extension Model {
         }
         let resolver = makeSceneResolver()
         sceneUpdatedOn(scene: scene, resolver: resolver, attachCamera: attachCamera)
+        updateAudioMixer(resolver: resolver)
         startTextVariableManagers(resolver: resolver)
         if updateRemoteScene {
             remoteSceneSettingsUpdated()
@@ -945,8 +947,55 @@ extension Model {
                                       strength: database.beauty.shapeStrength)
     }
 
-    private func registerGlobalVideoEffects(scene: SettingsScene) -> [VideoEffect] {
+    private func hasFaceEffectsVideoSource() -> Bool {
+        guard let scene = getSelectedScene() else {
+            return false
+        }
+        if scene.faceEffectsEnabled {
+            return true
+        }
+        let resolvedScene = makeSceneResolver().resolve(scene, includeRemote: true)
+        return !makeFaceEffectsVideoSourceIds(drawnWidgets: resolvedScene.drawnWidgets()).isEmpty
+    }
+
+    @discardableResult
+    func makeToastIfNoFaceEffectsVideoSource() -> Bool {
+        guard !hasFaceEffectsVideoSource() else {
+            return false
+        }
+        makeToast(
+            title: String(localized: "Face effects are off in this scene"),
+            subTitle: String(localized: "Enable them in the scene or one of its video source widgets")
+        )
+        return true
+    }
+
+    private func makeFaceEffectsVideoSourceIds(drawnWidgets: [ResolvedSceneWidget]) -> Set<UUID> {
+        var videoSourceIds: Set<UUID> = []
+        for drawnWidget in drawnWidgets where drawnWidget.widget.type == .videoSource {
+            let videoSource = drawnWidget.widget.videoSource
+            if videoSource.faceEffectsEnabled,
+               let videoSourceId = getVideoSourceId(cameraId: videoSource.toCameraId())
+            {
+                videoSourceIds.insert(videoSourceId)
+            }
+        }
+        return videoSourceIds
+    }
+
+    private func registerGlobalVideoEffects(scene: SettingsScene,
+                                            videoSourceIds: Set<UUID>) -> [VideoEffect]
+    {
+        reactionEffect.setVideoSources(scene: scene.faceEffectsEnabled, ids: videoSourceIds)
         var effects: [VideoEffect] = [reactionEffect]
+        if isFaceEnabled() {
+            faceEffect.setVideoSources(scene: scene.faceEffectsEnabled, ids: videoSourceIds)
+            effects.append(faceEffect)
+        }
+        if database.beauty.enabled {
+            beautyEffect.setVideoSources(scene: scene.faceEffectsEnabled, ids: videoSourceIds)
+            effects.append(beautyEffect)
+        }
         let fixedHorizonStatus: String
         if isFixedHorizonEnabled(scene: scene) {
             fixedHorizonEffect.start(portrait: stream.portrait)
@@ -958,9 +1007,6 @@ extension Model {
         }
         if fixedHorizonStatus != statusTopRight.fixedHorizonStatus {
             statusTopRight.fixedHorizonStatus = fixedHorizonStatus
-        }
-        if isFaceEnabled() {
-            effects.append(faceEffect)
         }
         if isQuickButtonOn(type: .cameraMan) {
             effects.append(cameraManEffect)
@@ -992,9 +1038,6 @@ extension Model {
         if isQuickButtonOn(type: .pixellate) {
             pixellateEffect.setSettings(strength: database.pixellateStrength)
             effects.append(pixellateEffect)
-        }
-        if database.beauty.enabled {
-            effects.append(beautyEffect)
         }
         if isQuickButtonOn(type: .crt) {
             effects.append(crtEffect)
@@ -1110,6 +1153,7 @@ extension Model {
                 request: request,
                 styleSheet: widget.browser.styleSheet,
                 widget: widget.browser,
+                filesDirectory: browserStorage.makePath(id: widget.browser.id),
                 moblinAccess: widget.browser.moblinAccess,
                 proxyServer: getHttpProxyServerEndpoint()
             )
@@ -1119,10 +1163,25 @@ extension Model {
         moblinCloudMediaShareEffectsReset()
     }
 
+    func browserWidgetMatchSceneSizeChanged(widget: SettingsWidget) {
+        if widget.browser.matchSceneSize {
+            let canvasSize = media.getCanvasSize()
+            let size = CGSize(width: Double(widget.browser.width), height: Double(widget.browser.height))
+            for scene in database.scenes {
+                for sceneWidget in scene.widgets where sceneWidget.widgetId == widget.id {
+                    sceneWidget.layout = browserMatchSceneSizeLayout(sceneWidget.layout, size, canvasSize)
+                }
+            }
+        }
+        resetSelectedScene(changeScene: false)
+    }
+
     private func resetMapVideoEffects(widgets: [SettingsWidget]) {
         mapEffects.removeAll()
         for widget in widgets where widget.type == .map {
-            let effect = MapEffect(widget: widget.map)
+            let effect = database.debug.smoothMap
+                ? SmoothMapEffect(widget: widget.map)
+                : MapEffect(widget: widget.map)
             effect.effects = widget.getEffects(model: self)
             mapEffects[widget.id] = effect
         }
@@ -1356,13 +1415,18 @@ extension Model {
             }
             effects.append(lutEffect)
         }
-        effects += registerGlobalVideoEffects(scene: scene)
         var needsSpeechToText = false
         enabledAlertsEffects.removeAll()
         enabledSnapshotEffects.removeAll()
         enabledChatEffects.removeAll()
         enabledChatEmoteComboEffects.removeAll()
+        let faceEffectsVideoSourceIds =
+            makeFaceEffectsVideoSourceIds(drawnWidgets: resolvedScene.drawnWidgets())
+        effects += registerGlobalVideoEffects(scene: scene, videoSourceIds: faceEffectsVideoSourceIds)
         addSceneEffects(resolvedScene.drawnWidgets(), &effects, &needsSpeechToText)
+        for effect in enabledAlertsEffects {
+            effect.setVideoSources(scene: scene.faceEffectsEnabled, ids: faceEffectsVideoSourceIds)
+        }
         if !drawOnStream.lines.isEmpty {
             effects.append(drawOnStreamEffect)
         }
@@ -1371,7 +1435,7 @@ extension Model {
                                            rotation: scene.videoSourceRotation,
                                            mirror: scene.mirror)
         for effect in browserEffects.values where !effects.contains(effect) {
-            effect.setSceneWidget(sceneWidget: nil, crops: [])
+            effect.setSceneWidget(sceneWidget: nil)
         }
         for effect in mapEffects.values where !effects.contains(effect) {
             effect.setSceneWidget(sceneWidget: nil)
@@ -1397,7 +1461,7 @@ extension Model {
                 videoSize: media.getCanvasSize(),
                 size: drawOnStreamSize,
                 lines: drawOnStream.lines,
-                mirror: streamOverlay.isFrontCameraSelected && !database.mirrorFrontCameraOnStream
+                mirror: isFrontCameraMirroredOnScreenOnly()
             )
         }
     }
@@ -1416,9 +1480,7 @@ extension Model {
             case .text:
                 addSceneTextEffects(sceneWidget, widget, &effects, &needsSpeechToText)
             case .browser:
-                addSceneBrowserEffects(sceneWidget, widget, drawnWidgets, &effects, &needsSpeechToText)
-            case .crop:
-                addSceneCropEffects(widget, drawnWidgets, &effects)
+                addSceneBrowserEffects(sceneWidget, widget, &effects, &needsSpeechToText)
             case .map:
                 addSceneMapEffects(sceneWidget, widget, &effects)
             case .scene:
@@ -1483,38 +1545,17 @@ extension Model {
     private func addSceneBrowserEffects(
         _ sceneWidget: SettingsSceneWidget,
         _ widget: SettingsWidget,
-        _ drawnWidgets: [ResolvedSceneWidget],
         _ effects: inout [VideoEffect],
         _ needsSpeechToText: inout Bool
     ) {
         guard let effect = browserEffects[widget.id], !effects.contains(effect) else {
             return
         }
-        effect.setSceneWidget(
-            sceneWidget: sceneWidget.clone(),
-            crops: findWidgetCrops(drawnWidgets, widget.id)
-        )
+        effect.setSceneWidget(sceneWidget: sceneWidget.clone(), canvasSize: media.getCanvasSize())
         effects.append(effect)
         if widget.browser.moblinAccess, widget.browser.speechToText {
             needsSpeechToText = true
         }
-    }
-
-    private func addSceneCropEffects(
-        _ widget: SettingsWidget,
-        _ drawnWidgets: [ResolvedSceneWidget],
-        _ effects: inout [VideoEffect]
-    ) {
-        let sourceWidgetId = widget.crop.sourceWidgetId
-        guard let effect = browserEffects[sourceWidgetId], !effects.contains(effect) else {
-            return
-        }
-        let sceneWidget = drawnWidgets.first(where: { $0.widget.id == sourceWidgetId })?.sceneWidget
-        effect.setSceneWidget(
-            sceneWidget: sceneWidget?.clone(),
-            crops: findWidgetCrops(drawnWidgets, sourceWidgetId)
-        )
-        effects.append(effect)
     }
 
     private func addSceneMapEffects(
@@ -1750,14 +1791,6 @@ extension Model {
 
     private func getLocalAndRemoteWidgets() -> [SettingsWidget] {
         database.widgets + remoteSceneWidgets
-    }
-
-    private func findWidgetCrops(_ drawnWidgets: [ResolvedSceneWidget],
-                                 _ sourceWidgetId: UUID) -> [WidgetCrop]
-    {
-        drawnWidgets
-            .filter { $0.widget.type == .crop && $0.widget.crop.sourceWidgetId == sourceWidgetId }
-            .map { WidgetCrop(crop: $0.widget.crop.clone(), sceneWidget: $0.sceneWidget.clone()) }
     }
 
     func isSceneShownInSelectedScene(scene: SettingsScene) -> Bool {

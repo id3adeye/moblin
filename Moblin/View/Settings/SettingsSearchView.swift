@@ -394,26 +394,41 @@ func settingsSearchItems(model: Model, database: Database) -> [SettingsSearchIte
                               debug: database.debug,
                               audio: database.audio)
         }
-        builder.add(String(localized: "Mic"),
+        builder.add(database.debug.audioMixer ? String(localized: "Audio mixer") : String(localized: "Mic"),
                     [audio],
                     audioImage,
-                    searchKeywords("Microphone", "Input") + ["usb"])
+                    searchKeywords("Microphone", "Input")
+                        + (database.debug.audioMixer
+                            ? searchKeywords(
+                                "Mic",
+                                "Delay",
+                                "Sync",
+                                "Gain",
+                                "Volume",
+                                "Loudness",
+                                "Channels",
+                                "Sample rate"
+                            )
+                            : [])
+                        + ["usb"])
         {
             QuickButtonMicView(model: model, mics: database.mics, modelMic: model.mic)
         }
-        builder.add(String(localized: "Delays"),
-                    [audio],
-                    audioImage,
-                    searchKeywords("Sync"))
-        {
-            MicsDelaySettingsView(model: model, mics: database.mics)
-        }
-        builder.add(String(localized: "Gains"),
-                    [audio],
-                    audioImage,
-                    searchKeywords("Volume", "Loudness"))
-        {
-            MicsGainSettingsView(model: model, mics: database.mics)
+        if !database.debug.audioMixer {
+            builder.add(String(localized: "Delays"),
+                        [audio],
+                        audioImage,
+                        searchKeywords("Sync"))
+            {
+                MicsDelaySettingsView(model: model, mics: database.mics)
+            }
+            builder.add(String(localized: "Gains"),
+                        [audio],
+                        audioImage,
+                        searchKeywords("Volume", "Loudness"))
+            {
+                MicsGainSettingsView(model: model, mics: database.mics)
+            }
         }
         builder.add(
             String(localized: "Macros"),

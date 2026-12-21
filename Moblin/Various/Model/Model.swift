@@ -613,6 +613,7 @@ final class Model: NSObject, ObservableObject {
     let recording = RecordingProvider()
     var streamUptime = StreamUptimeProvider()
     let audio = AudioProvider()
+    let audioMixerMeters = AudioMixerMeters()
     var inputGainObservation: NSKeyValueObservation?
     var settings = Settings()
     var twitchChat: TwitchChat?
@@ -683,6 +684,7 @@ final class Model: NSObject, ObservableObject {
     let alertMediaStorage = AlertMediaStorage()
     let vTuberStorage = VTuberStorage()
     let pngTuberStorage = PngTuberStorage()
+    let browserStorage = BrowserStorage()
     let reconnectTimer = MainTimer()
     let haptics = Haptics()
     var logId = 1
@@ -1233,6 +1235,7 @@ final class Model: NSObject, ObservableObject {
         removeUnusedAlertMedias()
         removeUnusedVTubers()
         removeUnusedPngTubers()
+        removeUnusedBrowserFiles()
         addObserver(UIDevice.orientationDidChangeNotification, #selector(handleOrientationDidChange))
         store.iconImage = database.iconImage
         Task {
@@ -1245,6 +1248,12 @@ final class Model: NSObject, ObservableObject {
         addObserver(UIApplication.willResignActiveNotification, #selector(handleApplicationDidChangeActive))
         addObserver(UIApplication.didBecomeActiveNotification, #selector(handleApplicationDidChangeActive))
         addObserver(AVAudioSession.routeChangeNotification, #selector(handleAudioRouteChange))
+        if #available(iOS 26, *) {
+            addObserver(
+                AVAudioSession.availableInputsChangeNotification,
+                #selector(handleAudioAvailableInputsChange)
+            )
+        }
         updateIsBluetoothAudioOutput()
         addObserver(
             UIApplication.didEnterBackgroundNotification,
@@ -2199,6 +2208,19 @@ final class Model: NSObject, ObservableObject {
         }
     }
 
+    private func removeUnusedBrowserFiles() {
+        for browserId in browserStorage.ids() {
+            var found = false
+            for widget in database.widgets where widget.browser.id == browserId {
+                found = true
+                break
+            }
+            if !found {
+                browserStorage.remove(id: browserId)
+            }
+        }
+    }
+
     func getAlertSoundUrl(soundId: UUID) -> URL? {
         if let bundledSound = database.alertsMediaGallery.bundledSounds.first(where: { $0.id == soundId }) {
             return Bundle.main.url(forResource: "Alerts.bundle/\(bundledSound.name)", withExtension: "mp3")
@@ -2897,14 +2919,18 @@ final class Model: NSObject, ObservableObject {
 
     func getVideoMirroredOnStream(device: AVCaptureDevice) -> Bool {
         if device.position == .front {
-            return database.mirrorFrontCameraOnStream
+            return database.mirrorFrontCamera == .streamAndScreen
         }
         return false
     }
 
+    func isFrontCameraMirroredOnScreenOnly() -> Bool {
+        streamOverlay.isFrontCameraSelected && database.mirrorFrontCamera == .screenOnly
+    }
+
     private func getVideoMirroredOnScreen() -> Bool {
         if cameraPosition == .front {
-            return !database.mirrorFrontCameraOnStream
+            return database.mirrorFrontCamera == .screenOnly
         }
         return false
     }
@@ -3388,42 +3414,63 @@ final class Model: NSObject, ObservableObject {
         database.face.blurFaces = on
         setFilterQuickButton(type: .blurFaces, on: on)
         updateFaceFilterSettings()
+        if on {
+            makeToastIfNoFaceEffectsVideoSource()
+        }
     }
 
     func toggleBlurFaces() {
         database.face.blurFaces.toggle()
         toggleFilterQuickButton(type: .blurFaces)
         updateFaceFilterSettings()
+        if database.face.blurFaces {
+            makeToastIfNoFaceEffectsVideoSource()
+        }
     }
 
     func toggleBlurText() {
         database.face.blurText.toggle()
         toggleFilterQuickButton(type: .blurText)
         updateFaceFilterSettings()
+        if database.face.blurText {
+            makeToastIfNoFaceEffectsVideoSource()
+        }
     }
 
     func setPrivacy(on: Bool) {
         database.face.blurBackground = on
         setFilterQuickButton(type: .privacy, on: on)
         updateFaceFilterSettings()
+        if on {
+            makeToastIfNoFaceEffectsVideoSource()
+        }
     }
 
     func togglePrivacy() {
         database.face.blurBackground.toggle()
         toggleFilterQuickButton(type: .privacy)
         updateFaceFilterSettings()
+        if database.face.blurBackground {
+            makeToastIfNoFaceEffectsVideoSource()
+        }
     }
 
     func setMoblinInMouth(on: Bool) {
         database.face.showMoblin = on
         setFilterQuickButton(type: .moblinInMouth, on: on)
         updateFaceFilterSettings()
+        if on {
+            makeToastIfNoFaceEffectsVideoSource()
+        }
     }
 
     func toggleMoblinInMouth() {
         database.face.showMoblin.toggle()
         toggleFilterQuickButton(type: .moblinInMouth)
         updateFaceFilterSettings()
+        if database.face.showMoblin {
+            makeToastIfNoFaceEffectsVideoSource()
+        }
     }
 
     func handleWorkout(stats: WatchProtocolWorkoutStats) {
@@ -3462,7 +3509,7 @@ extension Model {
             videoSize: media.getCanvasSize(),
             size: drawOnStreamSize,
             lines: drawOnStream.lines,
-            mirror: streamOverlay.isFrontCameraSelected && !database.mirrorFrontCameraOnStream
+            mirror: isFrontCameraMirroredOnScreenOnly()
         )
         media.registerEffect(drawOnStreamEffect)
         drawOnStreamUpdateButtonState()
@@ -3474,7 +3521,7 @@ extension Model {
             videoSize: media.getCanvasSize(),
             size: drawOnStreamSize,
             lines: drawOnStream.lines,
-            mirror: streamOverlay.isFrontCameraSelected && !database.mirrorFrontCameraOnStream
+            mirror: isFrontCameraMirroredOnScreenOnly()
         )
         media.unregisterEffect(drawOnStreamEffect)
         drawOnStreamUpdateButtonState()
@@ -3489,7 +3536,7 @@ extension Model {
             videoSize: media.getCanvasSize(),
             size: drawOnStreamSize,
             lines: drawOnStream.lines,
-            mirror: streamOverlay.isFrontCameraSelected && !database.mirrorFrontCameraOnStream
+            mirror: isFrontCameraMirroredOnScreenOnly()
         )
         if drawOnStream.lines.isEmpty {
             media.unregisterEffect(drawOnStreamEffect)

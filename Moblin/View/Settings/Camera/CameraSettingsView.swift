@@ -73,7 +73,7 @@ private struct CameraSettingsCubeLutsView: View {
                 model.onDocumentPickerUrl = onUrl
             }
             .sheet(isPresented: $showPicker) {
-                AlertPickerView(model: model, type: .item)
+                DocumentPickerView(model: model, types: [.item])
             }
         } header: {
             Text("My .cube LUTs")
@@ -275,7 +275,7 @@ struct CameraSettingsView: View {
                 if database.showAllSettings {
                     FixedHorizonView(model: model, database: database)
                 }
-                MirrorFrontCameraOnStreamView(model: model, database: database)
+                MirrorFrontCameraView(model: model, database: database)
                 SelfieStickDoesNotWorkView(database: database, selfieStick: database.selfieStick)
             }
             if database.showAllSettings {

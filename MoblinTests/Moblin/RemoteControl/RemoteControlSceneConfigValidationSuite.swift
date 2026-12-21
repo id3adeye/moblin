@@ -116,8 +116,6 @@ struct RemoteControlSceneConfigValidationSuite {
                 widget.wheelOfLuck.options = [SettingsWidgetWheelOfLuckOption()]
             case .scene:
                 widget.scene.sceneId = targetScene.id
-            case .crop:
-                widget.crop.sourceWidgetId = browser.id
             default:
                 break
             }
@@ -212,7 +210,6 @@ struct RemoteControlSceneConfigValidationSuite {
             $1.text.formatString = "{timer}"
             $1.text.timers = [timer(delta: 15)]
         },
-        WidgetCase("Crop of text widget", .crop) { $1.crop.sourceWidgetId = $0.mainText.id },
         WidgetCase("Slide of browser widget", .slideshow) { $1.slideshow.slides[0].widgetId = $0.browser.id },
         WidgetCase("Slide of unknown widget", .slideshow) { $1.slideshow.slides[0].widgetId = UUID() },
     ])
@@ -230,7 +227,10 @@ struct RemoteControlSceneConfigValidationSuite {
 
     @Test(arguments: [
         WidgetCase("Default padel players", .scoreboard),
-        WidgetCase("Crop of unknown widget", .crop) { $1.crop.sourceWidgetId = UUID() },
+        WidgetCase("Browser files without URL", .browser) {
+            $1.browser.source = .files
+            $1.browser.url = ""
+        },
         WidgetCase("Unknown scene", .scene) { $1.scene.sceneId = UUID() },
         WidgetCase("Text timer with default delta", .text) {
             $1.text.formatString = "{timer}"
@@ -250,8 +250,6 @@ struct RemoteControlSceneConfigValidationSuite {
     }
 
     @Test(arguments: [
-        WidgetCase("Crop of text widget", .crop) { $1.crop.sourceWidgetId = $0.mainText.id },
-        WidgetCase("Crop of unknown widget", .crop) { $1.crop.sourceWidgetId = UUID() },
         WidgetCase("Unknown scene", .scene) { $1.scene.sceneId = UUID() },
         WidgetCase("Unknown padel player", .scoreboard) { $1.scoreboard.padel.homePlayer1 = UUID() },
         WidgetCase("Text font size", .text) { $1.text.fontSize = 5 },
@@ -262,11 +260,10 @@ struct RemoteControlSceneConfigValidationSuite {
         WidgetCase("Browser width", .browser) { $1.browser.width = 0 },
         WidgetCase("Browser height", .browser) { $1.browser.height = 4000 },
         WidgetCase("Browser FPS", .browser) { $1.browser.baseFps = 16 },
-        WidgetCase("Crop x", .crop) { $1.crop.x = -1 },
-        WidgetCase("Crop width", .crop) { $1.crop.width = 0 },
         WidgetCase("Snapshot showtime", .snapshot) { $1.snapshot.showtime = 7 },
         WidgetCase("Chat font size", .chat) { $1.chat.fontSize = 100 },
         WidgetCase("Chat messages", .chat) { $1.chat.maximumNumberOfMessages = 11 },
+        WidgetCase("Chat maximum age", .chat) { $1.chat.maximumAge = 0 },
         WidgetCase("Map size", .map) { $1.map.size = 100 },
         WidgetCase("Map delay", .map) { $1.map.delay = 11 },
         WidgetCase("Emote combo minimum", .chatEmoteCombo) { $1.chatEmoteCombo.minimumCombo = 1 },
@@ -357,11 +354,6 @@ struct RemoteControlSceneConfigValidationSuite {
     }
 
     @Test(arguments: [
-        WidgetCase("Crop of other browser widget", .crop) {
-            let browser = $0.makeWidget(.browser)
-            $0.database.widgets.append(browser)
-            $1.crop.sourceWidgetId = browser.id
-        },
         WidgetCase("Other scene", .scene) { $1.scene.sceneId = $0.mainScene.id },
         WidgetCase("No scene", .scene) { $1.scene.sceneId = nil },
         WidgetCase("Known padel player", .scoreboard) {
@@ -375,6 +367,7 @@ struct RemoteControlSceneConfigValidationSuite {
             $1.text.backgroundColor = RgbColor(red: 1, green: 2, blue: 3)
         },
         WidgetCase("Browser URL", .browser) { $1.browser.url = "https://example.org/" },
+        WidgetCase("Browser source", .browser) { $1.browser.source = .files },
         WidgetCase("Snapshot showtime", .snapshot) { $1.snapshot.showtime = 10 },
         WidgetCase("QR code message", .qrCode) { $1.qrCode.message = "Remote" },
         WidgetCase("Golf holes", .scoreboard) { $1.scoreboard.golf.numberOfHoles = 9 },
@@ -451,7 +444,6 @@ struct RemoteControlSceneConfigValidationSuite {
     }
 
     @Test(arguments: [
-        WidgetCase("Crop of unknown widget", .crop) { $1.crop.sourceWidgetId = UUID() },
         WidgetCase("Slide of unknown widget", .slideshow) { $1.slideshow.slides[0].widgetId = UUID() },
         WidgetCase("Unknown scene", .scene) { $1.scene.sceneId = UUID() },
     ])
@@ -677,6 +669,13 @@ struct RemoteControlSceneConfigValidationSuite {
         SceneCase("Too high quick switch group", "Target") { $1.quickSwitchGroup = 5 },
         SceneCase("Too low quick switch group", "Target") { $1.quickSwitchGroup = 0 },
         SceneCase("Unknown mic", "Target") { $1.micId = "Unknown mic" },
+        SceneCase("Unknown built-in mic", "Target") { $1.builtInMicId = "Unknown mic" },
+        SceneCase("Ingest mic as built-in mic", "Target") {
+            let mic = SettingsMicsMic(name: rtmpCamera(name: "Mic"), inputUid: "Mic", connected: true)
+            $0.database.mics.mics = [mic]
+            $1.builtInMicId = mic.id
+        },
+        SceneCase("Unknown mic mode", "Target") { $1.micModes = ["Unknown mic": .on] },
         SceneCase("Unknown camera", "Target") {
             $1.videoSource.cameraPosition = .rtmp
             $1.videoSource.rtmpCameraId = UUID()
@@ -701,6 +700,16 @@ struct RemoteControlSceneConfigValidationSuite {
             mic.inputUid = "Mic"
             $0.database.mics.mics = [mic]
             $1.micId = mic.id
+        },
+        SceneCase("Known built-in mic", "Target") {
+            let mic = SettingsMicsMic(name: "USB", inputUid: "USB", connected: true)
+            $0.database.mics.mics = [mic]
+            $1.builtInMicId = mic.id
+        },
+        SceneCase("Mic states", "Target") {
+            let mic = SettingsMicsMic(name: rtmpCamera(name: "Mic"), inputUid: "Mic", connected: true)
+            $0.database.mics.mics = [mic]
+            $1.micModes = [mic.id: .on, builtInSceneMicId: .off]
         },
         SceneCase("Mirror, fill frame, stabilization and color", "Target") {
             $1.mirror = true
@@ -818,18 +827,6 @@ struct RemoteControlSceneConfigValidationSuite {
         let sceneWidget = SettingsSceneWidget(widgetId: UUID())
         let new = SettingsSceneWidget(widgetId: UUID())
         #expect(remoteControlMergeSceneWidgets([sceneWidget], [new]).first === new)
-    }
-
-    @Test
-    func partialCropDecodesDefaults() throws {
-        let sourceWidgetId = UUID()
-        let json = #"{"sourceWidgetId": "\#(sourceWidgetId.uuidString)", "x": 5}"#
-        let crop = try JSONDecoder().decode(SettingsWidgetCrop.self, from: Data(json.utf8))
-        #expect(crop.sourceWidgetId == sourceWidgetId)
-        #expect(crop.x == 5)
-        #expect(crop.y == 0)
-        #expect(crop.width == 200)
-        #expect(crop.height == 200)
     }
 
     @Test(arguments: [

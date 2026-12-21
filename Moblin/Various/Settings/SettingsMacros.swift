@@ -16,6 +16,8 @@ enum SettingsReaction: Codable, CaseIterable {
     case clown
     case poop
     case dragon
+    case megaCook
+    case swarmIt
 
     init?(value: String?) {
         switch value {
@@ -45,6 +47,10 @@ enum SettingsReaction: Codable, CaseIterable {
             self = .poop
         case "dragon":
             self = .dragon
+        case "megacook":
+            self = .megaCook
+        case "swarmit":
+            self = .swarmIt
         default:
             return nil
         }
@@ -107,6 +113,45 @@ enum SettingsReaction: Codable, CaseIterable {
             String(localized: "Poop")
         case .dragon:
             String(localized: "Dragon")
+        case .megaCook:
+            String(localized: "Mega cook")
+        case .swarmIt:
+            String(localized: "Swarm it")
+        }
+    }
+
+    func image() -> String {
+        switch self {
+        case .fireworks:
+            "ReactionFireworks"
+        case .balloons:
+            "ReactionBalloons"
+        case .hearts:
+            "ReactionHearts"
+        case .confetti:
+            "ReactionConfetti"
+        case .lasers:
+            "ReactionLasers"
+        case .rain:
+            "ReactionRain"
+        case .glasses:
+            "ReactionGlasses"
+        case .sparkle:
+            "ReactionSparkle"
+        case .pope:
+            "ReactionPope"
+        case .pizzaChef:
+            "ReactionPizzaChef"
+        case .clown:
+            "ReactionClown"
+        case .poop:
+            "ReactionPoop"
+        case .dragon:
+            "ReactionDragon"
+        case .megaCook:
+            "ReactionMegaCook"
+        case .swarmIt:
+            "ReactionSwarmIt"
         }
     }
 }

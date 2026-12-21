@@ -173,6 +173,11 @@ final class AudioUnit: NSObject, @unchecked Sendable {
     private var latestBuiltinPresentationTimeStamp: CMTime = .invalid
     private var nextBuiltinPresentationTimeStamp: CMTime = .invalid
     private var isOutputtingSilence = false
+    private var isRunning = false
+    private var builtinDelay = 0.0
+    private var mixer: AudioMixer?
+    private let mixerTimer = SimpleTimer(queue: processorPipelineQueue)
+    private var mixerRenderCount = 0
 
     override init() {
         super.init()
@@ -200,6 +205,8 @@ final class AudioUnit: NSObject, @unchecked Sendable {
         session.startRunning()
         processorPipelineQueue.async {
             self.isOutputtingSilence = false
+            self.isRunning = true
+            self.updateMixerTimer()
         }
     }
 
@@ -208,6 +215,8 @@ final class AudioUnit: NSObject, @unchecked Sendable {
         processorPipelineQueue.async {
             self.silenceTimer.stop()
             self.latestBuiltinSampleBuffer = nil
+            self.isRunning = false
+            self.updateMixerTimer()
         }
     }
 
@@ -231,6 +240,9 @@ final class AudioUnit: NSObject, @unchecked Sendable {
     }
 
     private func outputSilenceWhileInterrupted() {
+        guard mixer == nil else {
+            return
+        }
         if !isOutputtingSilence {
             guard let latestBuiltinSampleBuffer,
                   let sampleRate = latestBuiltinSampleBuffer.formatDescription?.audioStreamBasicDescription?
@@ -307,6 +319,9 @@ final class AudioUnit: NSObject, @unchecked Sendable {
                 manualOutput: true,
                 driftTracker: nil
             )
+            if params.device != nil {
+                self.builtinDelay = params.builtinDelay
+            }
         }
         if let device = params.device {
             try attachDevice(device)
@@ -349,18 +364,26 @@ final class AudioUnit: NSObject, @unchecked Sendable {
     func setMuted(muted: Bool) {
         processorPipelineQueue.async {
             self.muted = muted
+            self.mixer?.setMasterMuted(muted)
         }
     }
 
     func setGain(gain: Float) {
         processorPipelineQueue.async {
             self.gain = gain
+            self.mixer?.setMasterGain(gain)
         }
     }
 
     func setDelay(delay: Double) {
         processorPipelineQueue.async {
             self.delay = delay
+        }
+    }
+
+    func setAudioMixer(settings: AudioMixerSettings?) {
+        processorPipelineQueue.async {
+            self.setAudioMixerInternal(settings: settings)
         }
     }
 
@@ -417,6 +440,53 @@ final class AudioUnit: NSObject, @unchecked Sendable {
         session.automaticallyConfiguresApplicationAudioSession = false
     }
 
+    private func setAudioMixerInternal(settings: AudioMixerSettings?) {
+        guard let settings else {
+            mixer = nil
+            updateMixerTimer()
+            return
+        }
+        let mixer: AudioMixer
+        if let currentMixer = self.mixer, currentMixer.sampleRate == settings.outputFormat.sampleRate {
+            mixer = currentMixer
+        } else {
+            logger.info("audio-mixer: \(settings.outputFormat.sampleRate) Hz")
+            mixer = AudioMixer(format: settings.outputFormat)
+            mixer.setMasterGain(gain)
+            mixer.setMasterMuted(muted)
+            self.mixer = mixer
+            updateMixerTimer()
+        }
+        mixer.update(settings: settings)
+    }
+
+    private func updateMixerTimer() {
+        guard isRunning, let mixer else {
+            mixerTimer.stop()
+            return
+        }
+        let interval = Double(audioMixerFramesPerBlock) / mixer.sampleRate
+        mixerTimer.startPeriodic(interval: interval) { [weak self] in
+            self?.renderMixer()
+        }
+    }
+
+    private func renderMixer() {
+        guard let mixer, let processor else {
+            return
+        }
+        mixer.renderBlocks(now: currentPresentationTimeStamp()) { block in
+            let presentationTimeStamp = block.presentationTimeStamp
+            if let sampleBuffer = block.buffer.makeSampleBuffer(presentationTimeStamp) {
+                appendOutputSampleBuffer(processor, sampleBuffer, presentationTimeStamp)
+            }
+        }
+        mixerRenderCount += 1
+        if mixer.isMonitoring, mixerRenderCount.isMultiple(of: 3) {
+            processor.delegate.streamAudioMixerStatus(status: mixer.takeStatus())
+        }
+    }
+
     private func setTalkbackInternal(cameraId: UUID?) {
         talkbackCameraId = cameraId
         talkbackPlayer?.stop()
@@ -458,6 +528,13 @@ final class AudioUnit: NSObject, @unchecked Sendable {
             seconds: delay,
             preferredTimescale: presentationTimeStamp.timescale
         )
+        appendOutputSampleBuffer(processor, sampleBuffer, presentationTimeStamp)
+    }
+
+    private func appendOutputSampleBuffer(_ processor: Processor,
+                                          _ sampleBuffer: CMSampleBuffer,
+                                          _ presentationTimeStamp: CMTime)
+    {
         guard presentationTimeStamp > latestSampleBufferAppendTime else {
             numberOfDiscardedSampleBuffers += 1
             return
@@ -546,6 +623,11 @@ extension AudioUnit: AVCaptureAudioDataOutputSampleBufferDelegate {
         }
         // Workaround for audio drift on iPhone 15 Pro Max running iOS 17. Probably issue on more models.
         let presentationTimeStamp = syncTimeToHost(processor: processor, sampleBuffer: sampleBuffer)
+        if let mixer {
+            mixer.appendBuiltin(sampleBuffer, presentationTimeStamp, delay: builtinDelay)
+            mixer.measureLatency(cameraId: nil, now: currentPresentationTimeStamp())
+            return
+        }
         updateBuiltinAudio(sampleBuffer, presentationTimeStamp)
         var sampleBuffer = sampleBuffer
         if let bufferedAudio = appendBufferedBuiltinAudio(sampleBuffer, presentationTimeStamp) {
@@ -569,6 +651,11 @@ extension AudioUnit: BufferedAudioSampleBufferDelegate {
     func didOutputBufferedSampleBuffer(cameraId: UUID, sampleBuffer: CMSampleBuffer) {
         if cameraId == talkbackCameraId {
             appendTalkback(sampleBuffer: sampleBuffer)
+        }
+        if let mixer {
+            mixer.appendBuffered(cameraId: cameraId, sampleBuffer)
+            mixer.measureLatency(cameraId: cameraId, now: currentPresentationTimeStamp())
+            return
         }
         guard selectedBufferedAudioId == cameraId, let processor else {
             return

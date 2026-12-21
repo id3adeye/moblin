@@ -83,8 +83,6 @@ func isValidRemoteControlWidgetUpdate(widget: SettingsWidget,
     case .browser:
         return isValidBrowserUpdate(widget.browser, new.browser, creating)
             && isValidEffectsUpdate(widget, new, database)
-    case .crop:
-        return isValidCropUpdate(widget.crop, new.crop, creating, database)
     case .map:
         return isValidChange(widget.map.size, new.map.size) { (500 ... 10000).contains($0) }
             && isValidChange(widget.map.delay, new.map.delay) { (0 ... 10).contains($0) }
@@ -162,6 +160,14 @@ func isValidRemoteControlSceneUpdate(scene: SettingsScene,
             group.map { (1 ... 4).contains($0) } ?? true
         }
         && isValidChange(scene.micId, new.micId) { micId in database.mics.mics.contains { $0.id == micId } }
+        && isValidChange(scene.builtInMicId, new.builtInMicId) { micId in
+            micId.isEmpty || makeAudioMixerBuiltInMics(mics: database.mics.mics).contains { $0.id == micId }
+        }
+        && new.micModes.allSatisfy { micId, mode in
+            scene.micModes[micId] == mode
+                || micId == builtInSceneMicId
+                || database.mics.mics.contains { $0.sceneMicId() == micId }
+        }
 }
 
 func isValidRemoteControlScene(scene: SettingsScene, scenes: [SettingsScene], database: Database) -> Bool {
@@ -235,28 +241,11 @@ private func isValidBrowserUpdate(_ browser: SettingsWidgetBrowser,
                                   _ creating: Bool) -> Bool
 {
     let url = newBrowser.url.trim()
-    return (!creating || !url.isEmpty && isValidHttpUrl(url: url) == nil)
+    return (!creating || newBrowser.source == .files || !url.isEmpty && isValidHttpUrl(url: url) == nil)
         && isValidChange(browser.url, newBrowser.url) { isValidHttpUrl(url: $0.trim()) == nil }
         && isValidChange(browser.width, newBrowser.width) { $0 > 0 && $0 < 4000 }
         && isValidChange(browser.height, newBrowser.height) { $0 > 0 && $0 < 4000 }
         && isValidChange(browser.baseFps, newBrowser.baseFps) { (1 ... 15).contains($0) }
-}
-
-private func isValidCropUpdate(_ crop: SettingsWidgetCrop,
-                               _ newCrop: SettingsWidgetCrop,
-                               _ creating: Bool,
-                               _ database: Database) -> Bool
-{
-    isValidChange(crop.sourceWidgetId, newCrop.sourceWidgetId) { sourceWidgetId in
-        guard let sourceWidget = database.findWidget(id: sourceWidgetId) else {
-            return creating
-        }
-        return sourceWidget.type == .browser
-    }
-        && isValidChange(crop.x, newCrop.x) { $0 >= 0 }
-        && isValidChange(crop.y, newCrop.y) { $0 >= 0 }
-        && isValidChange(crop.width, newCrop.width) { $0 > 0 }
-        && isValidChange(crop.height, newCrop.height) { $0 > 0 }
 }
 
 private func isValidSceneWidgetUpdate(_ scene: SettingsWidgetScene,
@@ -277,6 +266,7 @@ private func isValidChatUpdate(_ chat: SettingsWidgetChat, _ newChat: SettingsWi
         && isValidChange(chat.maximumNumberOfMessages, newChat.maximumNumberOfMessages) {
             (1 ... 10).contains($0)
         }
+        && isValidChange(chat.maximumAge, newChat.maximumAge) { $0 > 0 }
 }
 
 private func isValidSlideshowUpdate(_ slideshow: SettingsWidgetSlideshow,
