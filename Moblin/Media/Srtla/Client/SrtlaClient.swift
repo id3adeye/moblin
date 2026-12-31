@@ -55,6 +55,9 @@ class SrtlaClient: NSObject, @unchecked Sendable {
     private var srtAckDeduplicator = SrtAckDeduplicator()
     private let srtImplementation: SettingsStreamSrtImplementation
     private let srtlaImplementation: SettingsStreamSrtlaImplementation
+    private var smartScheduler = SmartScheduler()
+    private let smartSchedulerStats: Atomic<SmartSchedulerStats?> = .init(nil)
+    private let smartTimer = SimpleTimer(queue: srtlaClientQueue)
 
     init(
         delegate: any SrtlaDelegate,
@@ -119,6 +122,8 @@ class SrtlaClient: NSObject, @unchecked Sendable {
             }
             self.totalByteCount = 0
             self.srtAckDeduplicator = .init()
+            self.smartScheduler = .init()
+            self.startSmartTimerIfNeeded()
             self.host = host
             self.port = port
             logger.info("srtla: Using destination address \(host) and port \(port)")
@@ -145,6 +150,7 @@ class SrtlaClient: NSObject, @unchecked Sendable {
             self.remoteConnections = []
             self.stopListener()
             self.cancelConnectTimer()
+            self.smartTimer.stop()
             self.state = .idle
             self.networkPathMonitor.cancel()
         }
@@ -165,6 +171,7 @@ class SrtlaClient: NSObject, @unchecked Sendable {
                 interface: nil,
                 networkInterfaces: self.networkInterfaces,
                 priority: self.getRelayConnectionPriority(relayId: id),
+                smart: self.srtlaImplementation == .smart,
                 relayId: id,
                 relayName: name
             )
@@ -245,8 +252,12 @@ class SrtlaClient: NSObject, @unchecked Sendable {
         }
     }
 
+    func getSmartSchedulerStats() -> SmartSchedulerStats? {
+        smartSchedulerStats.value
+    }
+
     func handleLocalPacket(packet: Data) {
-        guard let connection = selectRemoteConnection() else {
+        guard let connection = selectRemoteConnection(packet: packet) else {
             return
         }
         connection.sendSrtPacket(packet: packet)
@@ -327,7 +338,8 @@ class SrtlaClient: NSObject, @unchecked Sendable {
                 packetPadding: self.packetPadding,
                 interface: interface,
                 networkInterfaces: networkInterfaces,
-                priority: getConnectionPriority(name: name)
+                priority: getConnectionPriority(name: name),
+                smart: srtlaImplementation == .smart
             ))
             startRemote(connection: newRemoteConnections.last!,
                         host: NWEndpoint.Host(host),
@@ -420,6 +432,56 @@ class SrtlaClient: NSObject, @unchecked Sendable {
         state = .idle
     }
 
+    private func isSmart() -> Bool {
+        srtlaImplementation == .smart && !passThrough
+    }
+
+    private func startSmartTimerIfNeeded() {
+        guard isSmart() else {
+            return
+        }
+        smartTimer.startPeriodic(interval: 0.05) { [weak self] in
+            self?.handleSmartTimer()
+        }
+    }
+
+    private func handleSmartTimer() {
+        for connection in remoteConnections {
+            connection.sendSmartKeepalive()
+        }
+        let links = remoteConnections.compactMap { $0.getActiveSmartLink() }
+        let stats = smartScheduler.getStats(links: links, now: smartNow())
+        smartSchedulerStats.mutate { $0 = stats }
+    }
+
+    private func selectRemoteConnection(packet: Data) -> RemoteConnection? {
+        if isSmart() {
+            selectSmartRemoteConnection(packet: packet)
+        } else {
+            selectRemoteConnection()
+        }
+    }
+
+    private func selectSmartRemoteConnection(packet: Data) -> RemoteConnection? {
+        let connections = remoteConnections.filter { $0.getActiveSmartLink() != nil }
+        let links = connections.compactMap { $0.getActiveSmartLink() }
+        let index: Int?
+        if isSrtDataPacket(packet: packet) {
+            let now = smartNow()
+            for link in links {
+                link.updateStalled(now: now)
+            }
+            index = smartScheduler.selectLinkForData(links: links,
+                                                     sn: getSrtSequenceNumber(packet: packet),
+                                                     isRetransmission: isSrtRetransmission(packet: packet),
+                                                     count: packet.count,
+                                                     now: now)
+        } else {
+            index = smartScheduler.selectLinkForControl(links: links)
+        }
+        return index.map { connections[$0] }
+    }
+
     private func selectRemoteConnection() -> RemoteConnection? {
         var selectedConnection: RemoteConnection?
         var selectedScore = -1
@@ -484,7 +546,7 @@ extension SrtlaClient: RemoteConnectionDelegate {
     }
 
     func remoteConnectionOnSrtAck(number: UInt32, sn: UInt32) -> Bool {
-        if srtlaImplementation == .experimental, srtAckDeduplicator.isDuplicate(number: number, sn: sn) {
+        if srtlaImplementation != .classic, srtAckDeduplicator.isDuplicate(number: number, sn: sn) {
             return false
         }
         for connection in remoteConnections {

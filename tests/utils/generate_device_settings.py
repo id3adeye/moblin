@@ -106,6 +106,7 @@ class BitrateRateControl(StrEnum):
 class SrtlaImplementation(StrEnum):
     CLASSIC = "Classic"
     EXPERIMENTAL = "Experimental"
+    SMART = "Smart"
 
 
 class VideoEffectType(StrEnum):

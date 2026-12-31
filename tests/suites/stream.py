@@ -666,6 +666,7 @@ def tests(moblin: Moblin):
         StreamSrtlaBondingToSelf(moblin),
         StreamSrtlaBondingLossyConnectionToSelf(moblin, SrtlaImplementation.CLASSIC),
         StreamSrtlaBondingLossyConnectionToSelf(moblin, SrtlaImplementation.EXPERIMENTAL),
+        StreamSrtlaBondingLossyConnectionToSelf(moblin, SrtlaImplementation.SMART),
         StreamWhipToMediaMtx(moblin),
         StreamMultiRtmpToMediaMtx(moblin),
         StreamSrtToFfmpegVideoStabilizationSync(moblin),

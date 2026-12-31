@@ -24,6 +24,12 @@ private let windowMultiply = 1000
 private let windowDecrement = 100
 private let windowIncrement = 30
 
+private let smartClockStartTime = ContinuousClock.now - .seconds(1)
+
+func smartNow() -> Int64 {
+    smartClockStartTime.duration(to: .now).microseconds
+}
+
 protocol RemoteConnectionDelegate: AnyObject {
     func remoteConnectionOnSocketConnected(connection: RemoteConnection)
     func remoteConnectionOnRegNgp(connection: RemoteConnection)
@@ -93,6 +99,8 @@ class RemoteConnection: @unchecked Sendable {
 
     let relayId: UUID?
     private let relayName: String?
+    private let smart: Bool
+    private var smartLink: SmartLink?
 
     weak var delegate: (any RemoteConnectionDelegate)?
     private var networkInterfaces: SrtlaNetworkInterfaces
@@ -104,6 +112,7 @@ class RemoteConnection: @unchecked Sendable {
         interface: NWInterface?,
         networkInterfaces: SrtlaNetworkInterfaces,
         priority: Float,
+        smart: Bool = false,
         relayId: UUID? = nil,
         relayName: String? = nil
     ) {
@@ -113,6 +122,7 @@ class RemoteConnection: @unchecked Sendable {
         self.interface = interface
         self.networkInterfaces = networkInterfaces
         self.priority = priority
+        self.smart = smart
         self.relayId = relayId
         self.relayName = relayName
     }
@@ -123,6 +133,25 @@ class RemoteConnection: @unchecked Sendable {
 
     func setPriority(priority: Float) {
         self.priority = priority
+        smartLink?.priority = Double(priority)
+    }
+
+    func getActiveSmartLink() -> SmartLink? {
+        guard state == .registered, isEnabled() else {
+            return nil
+        }
+        return smartLink
+    }
+
+    func sendSmartKeepalive() {
+        guard let smartLink = getActiveSmartLink() else {
+            return
+        }
+        flushDataPackets()
+        let now = smartNow()
+        smartLink.updateStalled(now: now)
+        smartLink.keepaliveSent(now: now)
+        sendSrtlaKeepalive(time: now)
     }
 
     func start(host: NWEndpoint.Host, port: NWEndpoint.Port) {
@@ -285,6 +314,10 @@ class RemoteConnection: @unchecked Sendable {
             }
             latestReceivedTime = .now
             packetsInFlight.removeAll()
+            if smart {
+                dataPacketsToSend.removeAll()
+                smartLink = SmartLink(priority: Double(priority))
+            }
             nakedPacketsInFlightCount = 0
             totalDataSentByteCount = 0
             windowSize = windowDefault * windowMultiply
@@ -336,7 +369,10 @@ class RemoteConnection: @unchecked Sendable {
 
     private func sendPacket(packet: Data) {
         if isSrtDataPacket(packet: packet) {
-            packetsInFlight.insert(getSrtSequenceNumber(packet: packet))
+            let sn = getSrtSequenceNumber(packet: packet)
+            if smartLink == nil {
+                packetsInFlight.insert(sn)
+            }
             var numberOfMpegTsPackets = (packet.count - 16) / MpegTsPacket.size
             if packetPadding, numberOfMpegTsPackets < mpegtsPacketsPerPacket {
                 var paddedPacket = packet
@@ -344,9 +380,11 @@ class RemoteConnection: @unchecked Sendable {
                     paddedPacket.append(nullPacket)
                     numberOfMpegTsPackets += 1
                 }
+                smartLink?.dataPacketSent(sn: sn, count: paddedPacket.count, now: smartNow())
                 sendDataPacketInternal(packet: paddedPacket)
                 totalDataSentByteCount += UInt64(paddedPacket.count)
             } else {
+                smartLink?.dataPacketSent(sn: sn, count: packet.count, now: smartNow())
                 sendDataPacketInternal(packet: packet)
                 totalDataSentByteCount += UInt64(packet.count)
             }
@@ -382,9 +420,9 @@ class RemoteConnection: @unchecked Sendable {
         sendPacket(packet: packet)
     }
 
-    private func sendSrtlaKeepalive() {
+    private func sendSrtlaKeepalive(time: Int64) {
         var packet = createSrtlaPacket(type: .keepalive, length: srtControlTypeSize + 8)
-        packet.setInt64Be(value: getKeepAliveTime(), offset: srtControlTypeSize)
+        packet.setInt64Be(value: time, offset: srtControlTypeSize)
         sendPacket(packet: packet)
     }
 
@@ -412,11 +450,21 @@ class RemoteConnection: @unchecked Sendable {
             return
         }
         let sendTime = packet.getInt64Be(offset: srtControlTypeSize)
+        if let smartLink {
+            smartLink.keepaliveReceived(sentAt: sendTime, now: smartNow())
+            rtt = Int((smartLink.smoothRttUs ?? 0) / 1000)
+            return
+        }
         rtt = Int((getKeepAliveTime() - sendTime).clamped(to: 0 ... 10000))
     }
 
     private func handleSrtlaAck(packet: Data) {
         guard (packet.count % 4) == 0 else {
+            return
+        }
+        if let smartLink {
+            let sns = stride(from: 4, to: packet.count, by: 4).map { packet.getUInt32Be(offset: $0) }
+            smartLink.srtlaAckReceived(sns: sns, now: smartNow())
             return
         }
         for offset in stride(from: 4, to: packet.count, by: 4) {
@@ -451,7 +499,11 @@ class RemoteConnection: @unchecked Sendable {
         connectTimer.stop()
         keepaliveTimer.startPeriodic(interval: 1) {
             let now = ContinuousClock.now
-            self.sendSrtlaKeepalive()
+            if self.smartLink == nil {
+                self.sendSrtlaKeepalive(time: self.getKeepAliveTime())
+            } else if !self.isEnabled() {
+                self.sendSrtlaKeepalive(time: smartNow())
+            }
             if self.latestReceivedTime < now - .seconds(5) {
                 self.reconnect(reason: "No packet received in 5 seconds")
             }

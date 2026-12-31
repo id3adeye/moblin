@@ -69,6 +69,7 @@ final class Media: NSObject, @unchecked Sendable {
     private var maximumBandwidthFollowInput: Bool = false
     let delegate: any MediaDelegate
     private var adaptiveBitrate: AdaptiveBitrate?
+    private var smartSrtla = false
     var srtDroppedPacketsTotal: Int32 = 0
     private var videoEncoderSettings = VideoEncoderSettings()
     private var audioEncoderSettings = AudioEncoderSettings()
@@ -259,6 +260,7 @@ final class Media: NSObject, @unchecked Sendable {
             srtImplementation: srtImplementation,
             srtlaImplementation: srtlaImplementation
         )
+        smartSrtla = isSrtla && srtlaImplementation == .smart
         srtSetAdaptiveBitrateAlgorithm(
             targetBitrate: targetBitrate,
             adaptiveBitrateAlgorithm: adaptiveBitrateAlgorithm
@@ -287,6 +289,10 @@ final class Media: NSObject, @unchecked Sendable {
         targetBitrate: UInt32,
         adaptiveBitrateAlgorithm: SettingsStreamSrtAdaptiveBitrateAlgorithm?
     ) {
+        if smartSrtla, adaptiveBitrateAlgorithm != nil {
+            adaptiveBitrate = AdaptiveBitrateSrtlaSmart(targetBitrate: targetBitrate, delegate: self)
+            return
+        }
         switch adaptiveBitrateAlgorithm {
         case .fastIrl, .slowIrl, .customIrl:
             adaptiveBitrate = AdaptiveBitrateSrtFight(targetBitrate: targetBitrate, delegate: self)
@@ -330,7 +336,7 @@ final class Media: NSObject, @unchecked Sendable {
         guard srtConnected else {
             return nil
         }
-        if adaptiveBitrate is AdaptiveBitrateSrtBelabox {
+        if adaptiveBitrate is AdaptiveBitrateSrtBelabox || adaptiveBitrate is AdaptiveBitrateSrtlaSmart {
             return updateAdaptiveBitrateSrtBela(overlay: overlay, relaxed: relaxed, is200MsTick: is200MsTick)
         } else if is200MsTick {
             return updateAdaptiveBitrateSrtFight(overlay: overlay)
@@ -373,7 +379,8 @@ final class Media: NSObject, @unchecked Sendable {
             transportBitrate: streamTransportBitrate(),
             latency: latency,
             mbpsSendRate: stats.mbpsSendRate,
-            relaxed: relaxed
+            relaxed: relaxed,
+            smartSchedulerStats: srtlaClient?.getSmartSchedulerStats()
         ))
         if overlay {
             if is200MsTick {

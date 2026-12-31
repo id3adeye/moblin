@@ -27,6 +27,10 @@ func getSrtSequenceNumber(packet: Data) -> UInt32 {
     packet.getUInt32Be()
 }
 
+func isSrtRetransmission(packet: Data) -> Bool {
+    (packet[4] & 0x04) != 0
+}
+
 func isSrtSnAcked(sn: UInt32, ackSn: UInt32) -> Bool {
     if sn < ackSn {
         ackSn - sn < 100_000_000

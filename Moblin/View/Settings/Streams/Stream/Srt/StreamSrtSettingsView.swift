@@ -154,10 +154,17 @@ struct StreamSrtSettingsView: View {
                         model.reloadStreamIfEnabled(stream: stream)
                     }
                 } footer: {
-                    Text("""
-                    \"Experimental\" drops duplicate SRT acknowledgements received on multiple \
-                    connections.
-                    """)
+                    VStack(alignment: .leading) {
+                        Text("""
+                        \"Experimental\" drops duplicate SRT acknowledgements received on multiple \
+                        connections.
+                        """)
+                        Text("")
+                        Text("""
+                        \"Smart\" also sends each packet on the connection expected to deliver it first, \
+                        and makes adaptive bitrate follow the total capacity of all connections.
+                        """)
+                    }
                 }
             }
         }
